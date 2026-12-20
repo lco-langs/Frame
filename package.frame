@@ -6,5 +6,9 @@ let package: Package = .{
             "frame",
             "frame_generate",
         ] 
-    } 
+    },
+    .distribute = .{
+        .products = ["frame"],
+        .summary = "Frame: reads a .frame file and prints it as JSON",
+    },
 };
