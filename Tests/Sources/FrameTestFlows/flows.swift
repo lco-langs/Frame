@@ -5,6 +5,7 @@ import enum Grammar.Grammar
 import GrammarParsing
 import GrammarTreeSitter
 import Position
+import Primitives
 import Testing
 
 enum FrameTestSuite {
@@ -598,5 +599,32 @@ private enum FrameParity {
         process.waitUntilExit()
         return (process.terminationStatus,
                 String(decoding: pipe.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self))
+
+        Test("an invariant is written and read like its raw value") {
+            let prices = Prices(amount: Amount(Decimal(125) / 100), name: Label("fixed"))
+            let value = try FrameEncoder().encode(prices)
+            guard case .object(let fields) = value else {
+                throw Frame.SyntaxFailure(.init("Expected an object"))
+            }
+            try Expect.equal(fields.map(\.value), [.decimal(Decimal(125) / 100), .string("fixed")], "raw values")
+
+            let document = try Frame.parse("let prices = .{ .amount = 1.25, .name = \"fixed\" };")
+            try Expect.equal(try FrameCoding().decode(Prices.self, binding: "prices", in: document), prices, "read back")
+        }
     }
+}
+
+private struct Amount: CodableInvariant, Equatable {
+    let raw: Decimal
+    init(_ raw: Decimal) { self.raw = raw }
+}
+
+private struct Label: CodableInvariant, Equatable {
+    let raw: String
+    init(_ raw: String) { self.raw = raw }
+}
+
+private struct Prices: Codable, Equatable {
+    let amount: Amount
+    let name: Label
 }

@@ -14,6 +14,7 @@ let package = Package(
         .package(url: "https://github.com/swift-lco/IO.git", branch: "master"),
         .package(url: "https://github.com/swift-langs/Parsing.git", branch: "master"),
         .package(url: "https://github.com/swift-lco/Position.git", branch: "master"),
+        .package(url: "https://github.com/swift-lco/Primitives.git", branch: "master"),
         .package(url: "https://github.com/swift-tooling/Testing.git", branch: "master"),
         .package(path: ".."),
     ],
@@ -25,7 +26,8 @@ let package = Package(
             .product(name: "GrammarParsing", package: "Parsing"),
             .product(name: "GrammarTreeSitter", package: "Grammar"),
             .product(name: "Testing", package: "Testing"),
-            .product(name: "Position", package: "Position")
+            .product(name: "Position", package: "Position"),
+            .product(name: "Primitives", package: "Primitives")
         ]),
         .executableTarget(name: "RootsTests", dependencies: [
             .product(name: "Frame", package: "Frame"),
