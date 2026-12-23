@@ -1,4 +1,5 @@
 import enum Grammar.Grammar
+import GrammarPrimitives
 
 public enum Frame {
     /// A single grammar drives native recognition and Tree-sitter export.
@@ -53,9 +54,9 @@ public enum Frame {
                 ]))
             ] + values.productions,
             terminals: values.terminals + [
-                .init(name: "import_keyword", pattern: .literal("import"), lexicalPriority: 1, role: "keyword"),
-                .init(name: "let_keyword", pattern: .literal("let"), lexicalPriority: 1, role: "keyword"),
-                .init(name: "var_keyword", pattern: .literal("var"), lexicalPriority: 1, role: "keyword")
+                .keyword("import"),
+                .keyword("let"),
+                .keyword("var")
             ],
             extras: values.extras,
             // Keywords lex whole only: `letter` is an identifier, not `let` + `ter`.
@@ -63,10 +64,7 @@ public enum Frame {
             highlights: [
                 .field(production: "binding", name: "name", role: "variable"),
                 .field(production: "import", name: "module", role: "namespace")
-            ] + values.highlights + [
-                .literal(":", role: "punctuation.delimiter"),
-                .literal(";", role: "punctuation.delimiter")
-            ]
+            ] + values.highlights + Grammar.Highlight.delimiters(":", ";")
         )
     }
 }

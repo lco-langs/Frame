@@ -1,4 +1,5 @@
 import enum Grammar.Grammar
+import GrammarPrimitives
 
 public extension Frame {
     /// Frame's value syntax, for another `Grammar.Language` to embed: strings, block strings,
@@ -91,18 +92,18 @@ public extension Frame {
                 .init(name: "reference", expression: path)
             ],
             terminals: [
-                .init(name: "quoted", pattern: .regex(#""([^"\\]|\\.)*""#), role: "string"),
-                // Spans lines; a run of one or two quotes may occur inside, three end it.
-                .init(name: "block_quoted", pattern: .regex(#""""([^"\\]|\\.|""?([^"\\]|\\.))*""""#), role: "string"),
-                .init(name: "number", pattern: .regex(#"-?(0|[1-9][0-9]*)(\.[0-9]+)?"#), role: "number"),
-                .init(name: "identifier", pattern: .regex(#"[\p{L}_][\p{L}\p{N}_-]*"#)),
-                .init(name: "boolean", pattern: .regex(#"true|false"#), lexicalPriority: 1, role: "boolean"),
-                .init(name: "null", pattern: .literal("null"), lexicalPriority: 1, role: "constant.builtin"),
-                .init(name: "line_comment", pattern: .regex(#"//[^\r\n]*"#), role: "comment"),
-                .init(name: "block_comment", pattern: .regex(#"/\*([^*]|\*+[^*/])*\*+/"#), role: "comment")
+                .quoted,
+                .blockQuoted,
+                // The sign is part of the number: Frame has no arithmetic.
+                .number(signed: true),
+                .identifier(allowing: "-"),
+                .boolean,
+                .null,
+                .lineComment(),
+                .blockComment
             ],
             extras: [
-                .pattern(#"[ \t\r\n]+"#),
+                Grammar.whitespace.expression,
                 .symbol(.terminal("line_comment")),
                 .symbol(.terminal("block_comment"))
             ],
@@ -111,17 +112,10 @@ public extension Frame {
                 .field(production: "member", name: "name", role: "constant"),
                 .field(production: "call", name: "name", role: "function"),
                 .symbol(.terminal("identifier"), within: "type", role: "type"),
-                .symbol(.terminal("identifier"), within: "reference", role: "variable"),
-                .literal("=", role: "operator"),
-                .literal(".", role: "operator"),
-                .literal("{", role: "punctuation.bracket"),
-                .literal("}", role: "punctuation.bracket"),
-                .literal("[", role: "punctuation.bracket"),
-                .literal("]", role: "punctuation.bracket"),
-                .literal("(", role: "punctuation.bracket"),
-                .literal(")", role: "punctuation.bracket"),
-                .literal(",", role: "punctuation.delimiter")
-            ]
+                .symbol(.terminal("identifier"), within: "reference", role: "variable")
+            ] + Grammar.Highlight.operators("=", ".")
+                + Grammar.Highlight.enclosures(.braces, .brackets, .parentheses)
+                + Grammar.Highlight.delimiters(",")
         )
     }
 }
