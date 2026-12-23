@@ -405,20 +405,13 @@ enum FrameTestSuite {
         }
 
         Test("the value syntax embeds in another language") {
-            let values = Frame.valueGrammar()
+            let values = Frame.ValueSyntax.self
+            let emit = Grammar.Terminal("emit_keyword", .literal("emit"), priority: 1, role: "keyword")
+            let statement = Grammar.Group { emit; values.value.field("value"); ";" }
             let host = try Grammar.Language(
                 name: "host",
-                start: "document",
-                productions: [
-                    .init(name: "document", expression: .repeat0(.sequence([
-                        .symbol(.terminal("emit_keyword")),
-                        .field("value", .symbol(.production("value"))),
-                        .literal(";")
-                    ])))
-                ] + values.productions,
-                terminals: values.terminals + [
-                    .init(name: "emit_keyword", pattern: .literal("emit"), lexicalPriority: 1, role: "keyword")
-                ],
+                start: Grammar.Rule("document") { statement.many() },
+                terminals: values.terminals + [emit],
                 extras: values.extras,
                 highlights: values.highlights
             )
