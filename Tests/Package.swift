@@ -16,6 +16,7 @@ let package = Package(
         .package(url: "https://github.com/swift-lco/Position.git", branch: "master"),
         .package(url: "https://github.com/swift-lco/Primitives.git", branch: "master"),
         .package(url: "https://github.com/swift-tooling/Testing.git", branch: "master"),
+        .package(url: "https://github.com/swift-lco/Writers.git", branch: "master"),
         .package(path: ".."),
     ],
     targets: [
@@ -33,7 +34,8 @@ let package = Package(
             .product(name: "Frame", package: "Frame"),
             .product(name: "Roots", package: "Frame"),
             .product(name: "IO", package: "IO"),
-            .product(name: "Testing", package: "Testing")
+            .product(name: "Testing", package: "Testing"),
+            .product(name: "Writers", package: "Writers")
         ])
     ]
 )

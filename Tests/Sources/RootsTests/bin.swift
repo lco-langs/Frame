@@ -3,6 +3,7 @@ import Frame
 import IO
 import Roots
 import Testing
+import Writers
 
 @main
 enum RootsTestCLI {
@@ -44,6 +45,10 @@ enum RootsTests {
         return directory
     }
 
+    static func write(_ text: String, to file: URL) throws {
+        try FileWriter(file).write(text, options: .overwriteWithoutBackup)
+    }
+
     static func withoutFile() throws {
         let directory = try scratch()
         let home = directory.appendingPathComponent("home", isDirectory: true)
@@ -58,7 +63,7 @@ enum RootsTests {
         let directory = try scratch()
         let home = directory.appendingPathComponent("home", isDirectory: true)
         let file = home.appendingPathComponent(".config/roots.frame")
-        try FrameFiles.write(
+        try write(
             """
             import Roots;
             let team: Root = .{ .path = "../../team", .writable = true };
@@ -84,7 +89,7 @@ enum RootsTests {
         let directory = try scratch()
         let home = directory.appendingPathComponent("home", isDirectory: true)
         let file = home.appendingPathComponent(".config/roots.frame")
-        try FrameFiles.write("import Roots;\nlet team: Root = .{ .paht = \"x\" };\n", to: file)
+        try write("import Roots;\nlet team: Root = .{ .paht = \"x\" };\n", to: file)
         let set = Roots.load(file: file, home: home)
         try Expect.equal(set.roots.map(\.name), ["private"], "Private still there")
         try Expect.false(set.problems.isEmpty, "The mistake is reported")
@@ -94,9 +99,9 @@ enum RootsTests {
         let directory = try scratch()
         let mail = directory.appendingPathComponent("team/.config/mail", isDirectory: true)
         for name in ["accounts.frame", "accounts 2.frame", "budget 2026.frame", ".access.frame.icloud", "notes.txt"] {
-            try FrameFiles.write("", to: mail.appendingPathComponent(name))
+            try write("", to: mail.appendingPathComponent(name))
         }
-        try FrameFiles.write("", to: mail.appendingPathComponent("team/.providers.frame.icloud"))
+        try write("", to: mail.appendingPathComponent("team/.providers.frame.icloud"))
 
         let issues = RootFileIssues.scan(mail)
         try Expect.equal(issues.conflictCopies.map(\.lastPathComponent), ["accounts 2.frame"], "Conflict copy beside its original only")
