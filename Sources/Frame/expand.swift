@@ -95,6 +95,12 @@ final class FrameExpander {
         try expand(expression, names: [:])
     }
 
+    /// A value that is not one of the bindings.
+    func value(ofUnchecked expression: FrameExpression) throws -> Frame.Value {
+        try validate(expression, names: [])
+        return try value(of: expression)
+    }
+
     // MARK: Checks
 
     private func validate(_ expression: FrameExpression, names: Set<String>) throws {

@@ -35,17 +35,45 @@ public extension Frame {
     }
 
     static func parse(_ source: String, filePath: String? = nil) throws -> Document {
-        let root: GrammarParser.Node
+        try read(source) {
+            let root = try tree(source, filePath: filePath)
+            if let value = Adapter.statements(root).first(where: { $0.name == "value" }) {
+                throw Adapter(source: source).failure("A value of its own; declare it with let", at: value)
+            }
+            return try Adapter(source: source).document(root).document
+        }
+    }
+
+    /// The value at the end of `source`, after any `let`, `var` and `func`: plain data, with no
+    /// references left. `context` holds names the program declares; loops may run over them.
+    ///
+    ///     try Frame.evaluate(#"let base = "~/libs"; [for name in names { "\(base)/\(name)" }]"#,
+    ///                        with: [.init(constant: "names", .array([.string("Frame")]))])
+    static func evaluate(
+        _ source: String,
+        filePath: String? = nil,
+        with context: [Binding] = []
+    ) throws -> Value {
+        try read(source) {
+            let root = try tree(source, filePath: filePath)
+            if let imported = Adapter.statements(root).first(where: { $0.name == "import" }) {
+                throw Adapter(source: source).failure("A script has no modules to import", at: imported)
+            }
+            let (document, value) = try Adapter(source: source).document(root, context: context)
+            guard let value else { throw SyntaxFailure(Diagnostic("Missing a value at the end")) }
+            return try document.including(context).evaluate(value)
+        }
+    }
+
+    /// Failures of the grammar parser and the adapter, with their place in `source`.
+    private static func read<Result>(_ source: String, _ body: () throws -> Result) throws -> Result {
         do {
-            root = try tree(source, filePath: filePath)
+            return try body()
         } catch GrammarParser.Failure.syntax(let diagnostic) {
             throw SyntaxFailure(diagnostic).located(in: source)
         } catch GrammarParser.Failure.lexical(let error) {
             let range = try? Position.TextMap(source: source).legacyRange(error.range)
             throw SyntaxFailure(Diagnostic(error.message, range: range, utf8Range: error.range)).located(in: source)
-        }
-        do {
-            return try Adapter(source: source).document(root)
         } catch let failure as SyntaxFailure {
             throw failure.located(in: source)
         }
@@ -60,11 +88,16 @@ private struct Adapter {
     let map: Position.TextMap
     init(source: String) { map = Position.TextMap(source: source) }
 
-    func document(_ node: GrammarParser.Node) throws -> Frame.Document {
+    /// The document, and the value after its declarations when `node` is a script.
+    func document(
+        _ node: GrammarParser.Node,
+        context: [Frame.Binding] = []
+    ) throws -> (document: Frame.Document, value: Frame.Value?) {
+        var last: GrammarParser.Node?
         var imports: [Frame.Import] = []
         var bindings: [Draft] = []
         var functions: [FrameFunction] = []
-        for child in node.children {
+        for child in Self.statements(node) {
             switch child.name {
             case "import":
                 guard let module = child.children.first(where: { $0.field == "module" })?.text else {
@@ -76,7 +109,8 @@ private struct Adapter {
                 imports.append(.init(module: module, range: try map.legacyRange(child.range)))
             case "binding":
                 let binding = try self.binding(child)
-                guard !bindings.contains(where: { $0.name == binding.name }) else {
+                guard !bindings.contains(where: { $0.name == binding.name }),
+                      !context.contains(where: { $0.name == binding.name }) else {
                     throw failure("'\(binding.name)' is already declared", at: child)
                 }
                 bindings.append(binding)
@@ -88,6 +122,8 @@ private struct Adapter {
                 functions.append(function)
             case "assignment":
                 try assign(child, in: &bindings)
+            case "value":
+                last = child
             default:
                 continue
             }
@@ -96,11 +132,14 @@ private struct Adapter {
             throw failure("'\(function.name)' is already declared", at: function.node)
         }
         let expander = try FrameExpander(
-            bindings: Dictionary(uniqueKeysWithValues: bindings.map { ($0.name, $0.value) }),
+            bindings: Dictionary(
+                bindings.map { ($0.name, $0.value) } + context.map { ($0.name, .value($0.value)) },
+                uniquingKeysWith: { own, _ in own }
+            ),
             functions: functions,
             map: map
         )
-        return Frame.Document(imports: imports, bindings: try bindings.map { draft in
+        let document = Frame.Document(imports: imports, bindings: try bindings.map { draft in
             Frame.Binding(
                 name: draft.name,
                 mutability: draft.mutability,
@@ -109,6 +148,17 @@ private struct Adapter {
                 range: draft.range
             )
         })
+        return (document, try last.map { try expander.value(ofUnchecked: self.value($0)) })
+    }
+
+    /// The document's parts in order; everything from the first assignment on is nested in `tail`.
+    static func statements(_ node: GrammarParser.Node) -> [GrammarParser.Node] {
+        node.children.flatMap { $0.name == "tail" ? statements($0) : [$0] }
+    }
+
+    /// The names of a `reference`.
+    func path(_ node: GrammarParser.Node) -> [String] {
+        node.children.compactMap(\.text).filter { $0 != "." }
     }
 
     /// A binding before its loops and function calls are expanded.
@@ -173,7 +223,7 @@ private struct Adapter {
               let value = node.children.first(where: { $0.field == "value" }) else {
             throw failure("Incomplete assignment", at: node)
         }
-        let path = target.children.compactMap { $0.name == "identifier" ? $0.text : nil }
+        let path = self.path(target)
         guard let index = bindings.firstIndex(where: { $0.name == path.first }) else {
             throw failure("'\(path.first ?? "")' is not declared; declare it with var", at: node)
         }
@@ -266,10 +316,7 @@ private struct Adapter {
         case "null":
             return .value(.null)
         case "reference":
-            let components = node.children.compactMap { child in
-                child.name == "identifier" ? child.text : nil
-            }
-            return .reference(try Frame.Reference(components: components), node)
+            return .reference(try Frame.Reference(components: path(node)), node)
         case "member":
             guard let name = node.children.first(where: { $0.field == "name" })?.text else {
                 throw failure("Missing member name", at: node)
@@ -381,7 +428,7 @@ private struct Adapter {
                 var path = String.UnicodeScalarView()
                 path.append(contentsOf: scalars[(index + 1)..<end])
                 let components = String(path).split(separator: ".", omittingEmptySubsequences: false).map(String.init)
-                guard components.allSatisfy(Frame.isIdentifier) else {
+                guard Frame.isIdentifier(components[0]), components.allSatisfy(Frame.isMemberName) else {
                     throw failure("'\(String(path))' cannot be interpolated; expected a name or a path such as client.dog", at: node)
                 }
                 if !result.isEmpty { segments.append(.text(String(result))) }

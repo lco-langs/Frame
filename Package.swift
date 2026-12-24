@@ -7,6 +7,7 @@ let package = Package(
     products: [
         .library(name: "Frame", targets: ["Frame"]),
         .library(name: "Roots", targets: ["Roots"]),
+        .library(name: "FrameShell", targets: ["FrameShell"]),
         .executable(name: "frame_generate", targets: ["FrameGenerate"]),
         .executable(name: "frame", targets: ["FrameCLI"]),
     ],
@@ -36,7 +37,9 @@ let package = Package(
                 "Frame",
                 .product(name: "IO", package: "IO"),
             ]),
-        .executableTarget(name: "FrameCLI", dependencies: ["Frame"]),
+        // commands written in Frame, for `frame run`
+        .target(name: "FrameShell", dependencies: ["Frame"]),
+        .executableTarget(name: "FrameCLI", dependencies: ["Frame", "FrameShell"]),
         .executableTarget(
             name: "FrameGenerate",
             dependencies: [

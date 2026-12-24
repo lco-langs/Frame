@@ -53,7 +53,7 @@ public extension Frame {
         case member(String)
 
         /// As an interpolated string shows it; `nil` for what has no text of its own.
-        var text: String? {
+        public var text: String? {
             switch self {
             case .string(let text): text
             case .member(let name): name
@@ -88,6 +88,19 @@ public extension Frame {
         /// After every reassignment of a `var`.
         public let value: Value
         public let range: PositionRange
+
+        init(name: String, mutability: Mutability, type: Reference?, value: Value, range: PositionRange) {
+            self.name = name
+            self.mutability = mutability
+            self.type = type
+            self.value = value
+            self.range = range
+        }
+
+        /// A `let` from a program instead of a source, e.g. for `Frame.evaluate`.
+        public init(constant name: String, _ value: Value) {
+            self.init(name: name, mutability: .constant, type: nil, value: value, range: .point(0))
+        }
     }
 
     /// Loops and function calls are already replaced by the values they stand for.
@@ -123,6 +136,33 @@ public extension Frame {
         public func resolve(_ value: Value) throws -> Value {
             var visited: Set<Reference> = []
             return try resolve(value, visited: &visited)
+        }
+
+        /// `value` with every reference and interpolated string in it, at any depth, replaced by
+        /// what it stands for.
+        public func evaluate(_ value: Value) throws -> Value {
+            var visited: Set<Reference> = []
+            return try evaluate(value, visited: &visited)
+        }
+
+        private func evaluate(_ value: Value, visited: inout Set<Reference>) throws -> Value {
+            switch value {
+            case .reference(let reference):
+                // An object that holds a reference to itself has no end.
+                guard visited.insert(reference).inserted else { throw ResolutionFailure.cycle(reference) }
+                defer { visited.remove(reference) }
+                return try evaluate(try resolve(reference), visited: &visited)
+            case .interpolated:
+                return try resolve(value)
+            case .object(let fields):
+                return .object(try fields.map {
+                    Field(name: $0.name, value: try evaluate($0.value, visited: &visited), range: $0.range)
+                })
+            case .array(let values):
+                return .array(try values.map { try evaluate($0, visited: &visited) })
+            case .string, .integer, .decimal, .boolean, .null, .member:
+                return value
+            }
         }
 
         /// The text of an interpolated string. Every reference in it must name a string, member,

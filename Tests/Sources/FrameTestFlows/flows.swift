@@ -1,6 +1,7 @@
 import Errors
 import Foundation
 import Frame
+import FrameShell
 import enum Grammar.Grammar
 import GrammarParsing
 import GrammarTreeSitter
@@ -634,6 +635,78 @@ enum FrameTestSuite {
             }
         }
 
+        Test("for and in stay names after a dot") {
+            enum Flow: String, Codable { case `in`, out }
+            struct Entry: Codable, Equatable { let `in`: String; let `for`: Flow }
+            let document = try Frame.parse(#"""
+                let entry = .{ .in = "x", .for = .in };
+                let path = entry.in;
+                let text = "\(entry.in)";
+                """#)
+            let entry = try document.decode(Entry.self, binding: "entry")
+            try Expect.equal(entry, .init(in: "x", for: .in), "fields and members")
+            try Expect.equal(try document.resolve(.init(components: ["path"])), .string("x"), "in a path")
+            try Expect.equal(try document.resolve(.init(components: ["text"])), .string("x"), "in a string")
+            try Expect.equal(Frame.render(try FrameEncoder().encode(entry)), #".{ .in = "x", .for = .in }"#, "written")
+        }
+
+        Test("a script is declarations and one value, evaluated to plain data") {
+            let names = Frame.Binding(constant: "names", .array([.string("a"), .string("b c")]))
+            try Expect.equal(
+                try Frame.evaluate(#"""
+                    let base = "/libs";
+                    func path(name) { "\(base)/\(name)" }
+                    let shared = .{ .base = base };
+                    [.{ .all = shared }, for name in names { path(name) }]
+                    """#, with: [names]).lines_or_values,
+                ["object", "/libs/a", "/libs/b c"], "references inside are followed, loops run over the context"
+            )
+            try Expect.equal(try Frame.evaluate("1"), .integer(1), "a value alone")
+            try Expect.equal(try Frame.evaluate("var a = 1; a = 2; a"), .integer(2), "an assignment before a reference")
+            for source in ["let a = 1; a", "[1]"] {
+                try Expect.throwsError("a document holds declarations only: \(source)") { _ = try Frame.parse(source) }
+            }
+            for source in ["", "let a = 1;", "1 2", "import a; 1", "let names = 1; names", "f(1)", "func f(a) { a } f()", "nothing",
+                           "let a = .{ .b = a }; a"] {
+                try Expect.throwsError(source) { _ = try Frame.evaluate(source, with: [names]) }
+            }
+        }
+
+        Test("commands start without a shell and read as one") {
+            func commands(_ source: String) throws -> [ShellCommand] {
+                try ShellCommand.commands(in: Frame.evaluate(source))
+            }
+            let made = try commands(#"""
+                [for name in ["a b", "it's", "$(x)"] { .{ .in = "/tmp", .run = ["echo", name, 2, .all] } }]
+                """#)
+            try Expect.equal(made.map(\.line), [
+                "(cd /tmp && echo 'a b' 2 all)", #"(cd /tmp && echo 'it'\''s' 2 all)"#, "(cd /tmp && echo '$(x)' 2 all)",
+            ], "quoted only where needed")
+            try Expect.equal(try commands(#".{ .run = ["ls"] }"#).map(\.line), ["ls"], "one command, here")
+            try Expect.equal(try commands(#".{ .in = "~/x", .run = ["ls"] }"#)[0].directory, NSHomeDirectory() + "/x", "home")
+            for source in [#"["ls"]"#, ".{ .run = [] }", #".{ .run = "ls" }"#, #".{ .run = ["ls"], .cd = "/" }"#,
+                           #".{ .run = [["ls"]] }"#, #".{ .in = 1, .run = ["ls"] }"#] {
+                try Expect.throwsError(source) { _ = try commands(source) }
+            }
+
+            func status(_ source: String) throws -> Int32 { try commands(source)[0].run() }
+            try Expect.equal(try status(#".{ .run = ["true"] }"#), 0, "found in PATH")
+            try Expect.equal(try status(#".{ .run = ["sh", "-c", "exit 3"] }"#), 3, "exit status")
+            try Expect.equal(try status(#".{ .run = ["sh", "-c", "kill -9 $$"] }"#), 137, "ended by a signal")
+            try Expect.equal(try status(#".{ .in = "/usr", .run = ["test", "-d", "bin"] }"#), 0, "in its directory")
+            try Expect.equal(try status(#".{ .run = ["test", "$HOME", "=", "\u{24}HOME"] }"#), 0, "nothing is expanded")
+            try Expect.throwsError("no such program") { _ = try status(#".{ .run = ["frame-no-such-program"] }"#) }
+            try Expect.throwsError("no such directory") { _ = try status(#".{ .in = "/no/such", .run = ["true"] }"#) }
+        }
+
+        Test("lines are the texts of an array") {
+            try Expect.equal(try Frame.evaluate(#"["a", 2, .b]"#).lines(), ["a", "2", "b"], "an array")
+            try Expect.equal(try Frame.evaluate(#""a""#).lines(), ["a"], "one value")
+            for source in ["[[1]]", #"["a\nb"]"#, "null"] {
+                try Expect.throwsError(source) { _ = try Frame.evaluate(source).lines() }
+            }
+        }
+
         Test("syntax failures") {
             let invalid = [
                 "let name = \"missing-semicolon\"",
@@ -776,6 +849,11 @@ private enum FrameParity {
             ("func f() { 1 } func g(a, b,) { let c = a; return [c, b]; } let x = f(); let y = g(f(), [1]);", true),
             ("func f(a) { return a; }", true),
             ("let format = 1; let index = [format]; let functions = index; let returned = 1;", true),
+            ("let a = [1]; [for x in a { x }]", true),
+            ("a.b", true),
+            ("var a = 1; a = 2; let b = a; a = 3; a", true),
+            ("let a = .{ .in = 1, .for = .in }; let b = a.in;", true),
+            ("a.b let c = 1;", false),
             ("let a = for x in xs { x };", false),
             ("let a = .f(for x in xs { x });", false),
             ("let a = [for x in xs { x; }];", false),
@@ -821,6 +899,14 @@ private enum FrameParity {
         process.waitUntilExit()
         return (process.terminationStatus,
                 String(decoding: pipe.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self))
+    }
+}
+
+private extension Frame.Value {
+    /// The texts of an array's elements; `object` for an object.
+    var lines_or_values: [String] {
+        guard case .array(let values) = self else { return [] }
+        return values.map { $0.text ?? "object" }
     }
 }
 

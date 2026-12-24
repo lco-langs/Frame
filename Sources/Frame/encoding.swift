@@ -71,7 +71,7 @@ private final class FrameEncodingNode {
             let ordered = sorted ? entries.sorted { $0.name < $1.name } : entries
             return .object(try ordered.map { entry in
                 let path = codingPath + [FrameEncodingKey(entry.name)]
-                guard Frame.isIdentifier(entry.name) else {
+                guard Frame.isMemberName(entry.name) else {
                     throw EncodingError.invalidValue(entry.name, .init(codingPath: path,
                         debugDescription: "'\(entry.name)' is not a Frame field name"))
                 }
@@ -119,10 +119,10 @@ private struct FrameEncodingWriter: Encoder {
             node.content = .value(.reference(value))
         case let value as Decimal:
             node.content = .value(.decimal(value))
-        case let value as Frame.Name where Frame.isIdentifier(value.name):
+        case let value as Frame.Name where Frame.isMemberName(value.name):
             node.content = .value(.member(value.name))
         case let representable as any RawRepresentable where Mirror(reflecting: value).displayStyle == .enum:
-            if let raw = representable.rawValue as? String, Frame.isIdentifier(raw) {
+            if let raw = representable.rawValue as? String, Frame.isMemberName(raw) {
                 node.content = .value(.member(raw))
             } else {
                 try value.encode(to: self)

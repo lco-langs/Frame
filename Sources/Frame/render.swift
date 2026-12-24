@@ -8,7 +8,7 @@ public extension Frame {
         FrameRenderer().value(value, depth: 0)
     }
 
-    /// Whether `name` can be written bare as a binding, field or member name.
+    /// Whether `name` can be written bare as a binding name.
     static func isIdentifier(_ name: String) -> Bool {
         guard let first = name.unicodeScalars.first,
               first == "_" || first.properties.isLetterCategory,
@@ -18,6 +18,11 @@ public extension Frame {
         return name.unicodeScalars.dropFirst().allSatisfy {
             $0 == "_" || $0 == "-" || $0.properties.isLetterCategory || $0.properties.isNumberCategory
         }
+    }
+
+    /// Whether `name` can be written after a dot, as a field or member: `for` and `in` can as well.
+    static func isMemberName(_ name: String) -> Bool {
+        isIdentifier(name) || name == "for" || name == "in"
     }
 
     private static let keywords: Set<String> = [

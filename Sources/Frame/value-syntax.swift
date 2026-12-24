@@ -52,7 +52,16 @@ public extension Frame {
 
         public static let type = Grammar.Rule("type") { identifier.separated(by: ".") }
 
-        public static let reference = Grammar.Rule("reference") { identifier.separated(by: ".") }
+        public static let reference = Grammar.Rule("reference") {
+            identifier
+            Grammar.Group { "."; name }.many()
+        }
+
+        /// A name after a dot, where `for` and `in` mean nothing else.
+        static let name = Either {
+            identifier
+            for keyword in keywords { keyword }
+        }
 
         /// An object of the expected type: `.{ .name = value, }`.
         static let object: Rule = .init("literal") {
@@ -64,7 +73,7 @@ public extension Frame {
 
         static let field: Rule = .init("field") {
             "."
-            identifier.field("name", role: "property")
+            name.field("name", role: "property")
             "="
             value.field("value")
         }
@@ -73,7 +82,7 @@ public extension Frame {
         /// `.{ .gigabytes = 2.5 }` (several arguments make the field an array).
         static let call: Rule = .init("call") {
             "."
-            identifier.field("name", role: "function")
+            name.field("name", role: "function")
             Grammar.parentheses { arguments.optional() }
         }
 
@@ -88,7 +97,7 @@ public extension Frame {
         /// A member of the expected type, e.g. `.review` or `.all`.
         static let member = Rule("member") {
             "."
-            identifier.field("name", role: "constant")
+            name.field("name", role: "constant")
         }
 
         static let array: Rule = .init("array") {

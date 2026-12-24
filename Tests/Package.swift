@@ -23,6 +23,7 @@ let package = Package(
         .executableTarget(name: "FrameTestFlows", dependencies: [
             .product(name: "Errors", package: "Errors"),
             .product(name: "Frame", package: "Frame"),
+            .product(name: "FrameShell", package: "Frame"),
             .product(name: "Grammar", package: "Grammar"),
             .product(name: "GrammarParsing", package: "Parsing"),
             .product(name: "GrammarTreeSitter", package: "Grammar"),

@@ -9,6 +9,6 @@ let package: Package = .{
     },
     .distribute = .{
         .products = ["frame"],
-        .summary = "Frame: reads a .frame file and prints it as JSON",
+        .summary = "Frame: .frame files as JSON, and commands written in Frame",
     },
 };

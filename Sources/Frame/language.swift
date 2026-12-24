@@ -35,8 +35,21 @@ public enum Frame {
         static let identifier = ValueSyntax.identifier
         static let value = ValueSyntax.value.field("value")
 
+        /// A script (`Frame.evaluate`) ends with the value it makes; `Frame.parse` refuses one.
         static let document = Rule("document") {
-            Grammar.Either { importing; function; binding; assignment }.many()
+            declaration.many()
+            tail.optional()
+        }
+
+        static let declaration = Grammar.Either { importing; function; binding }
+
+        /// From the first assignment on. An assignment and the last value both start with a name and
+        /// the native parser does not go back into a repetition, so they are alternatives here.
+        static let tail: Rule = .init("tail") {
+            Grammar.Either {
+                Grammar.Group { assignment; declaration.many(); tail.optional() }
+                value
+            }
         }
 
         /// Makes a registered module's types nameable.
