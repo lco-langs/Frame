@@ -699,6 +699,20 @@ enum FrameTestSuite {
             try Expect.throwsError("no such directory") { _ = try status(#".{ .in = "/no/such", .run = ["true"] }"#) }
         }
 
+        Test("named sets are taken only by name") {
+            let sets = try Frame.evaluate(#".{ .web = ["a", "b"], .books = ["c"], .one = "d" }"#)
+            try Expect.equal(try sets.selecting(["books", "web", "one"]).lines(), ["c", "a", "b", "d"], "in the order asked for")
+            func problem(_ value: Frame.Value, _ names: String...) -> String {
+                do { return "\(try value.selecting(names))" } catch { return "\(error)" }
+            }
+            try Expect.equal(problem(sets), "choose one or more of: web, books, one", "never everything")
+            try Expect.equal(problem(sets, "wbe"), "no set named 'wbe'; choose from: web, books, one", "unknown")
+            try Expect.equal(problem(sets, "web", "web"), "'web' is chosen twice", "twice")
+            let command = try Frame.evaluate(#".{ .run = ["ls"] }"#)
+            try Expect.equal(try command.selecting([]), command, "a command is not a set")
+            try Expect.throwsError("an array has no sets") { _ = try Frame.evaluate("[1]").selecting(["web"]) }
+        }
+
         Test("lines are the texts of an array") {
             try Expect.equal(try Frame.evaluate(#"["a", 2, .b]"#).lines(), ["a", "2", "b"], "an array")
             try Expect.equal(try Frame.evaluate(#""a""#).lines(), ["a"], "one value")

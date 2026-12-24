@@ -5,10 +5,10 @@ import FrameShell
 @main
 enum FrameCLI {
     static let usage = #"""
-        usage: frame '<source>'                      print the value as JSON
-               frame run [-n] [-k] '<source>'        run the commands it makes
-               frame lines '<source>'                print one element per line
-               frame json [--scope <file>]... <file> print a file's bindings as JSON
+        usage: frame '<source>' [<set>...]                print the value as JSON
+               frame run [-n] [-k] '<source>' [<set>...]  run the commands it makes
+               frame lines '<source>' [<set>...]          print one element per line
+               frame json [--scope <file>]... <file>      print a file's bindings as JSON
 
         <source> is any number of let, var and func, then one value:
 
@@ -19,6 +19,10 @@ enum FrameCLI {
 
         An argument ending in .frame is a file with the source: frame run wipe.frame
 
+        A source may end with named sets; name the ones to take:
+
+            .{ .web = [ ... ], .books = [ ... ] }         frame run wipe.frame web books
+
         A command is .{ .in = "directory", .run = ["program", "argument"] }; .in may be left out.
         It is started directly, without a shell: ~ works in .in, elsewhere write \(env.HOME).
         run stops at the first command that fails, and exits with its status.
@@ -28,7 +32,9 @@ enum FrameCLI {
           --lines <name>     the lines of standard input, as an array with this name
                              (with run, lines and '<source>')
 
-        env.NAME is an environment variable.
+        env.NAME is an environment variable. What follows -- is the array args:
+
+            frame lines '[for name in args { "t_\(name)" }]' -- frame roots
         """#
 
     static func main() {
@@ -39,8 +45,12 @@ enum FrameCLI {
             case "json": try json(Array(arguments.dropFirst()))
             case "run": try run(Script(arguments.dropFirst(), running: true))
             case "lines":
-                for line in try Script(arguments.dropFirst()).value().lines() { print(line) }
-            default: try write(json(Script(arguments[...]).value()))
+                let script = try Script(arguments.dropFirst())
+                for line in try script.value().selecting(script.sets).lines() { print(line) }
+            default:
+                let script = try Script(arguments[...])
+                let value = try script.value()
+                try write(json(script.sets.isEmpty ? value : value.selecting(script.sets)))
             }
         } catch let error as Usage {
             fail("\(error.problem.map { "frame: \($0)\n\n" } ?? "")\(usage)", 64)
@@ -68,12 +78,17 @@ enum FrameCLI {
         var keepGoing = false
         var lines: String?
         let source: String
+        var sets: [String] = []
+        var arguments: [String] = []
 
         init(_ arguments: ArraySlice<String>, running: Bool = false) throws {
             var rest = arguments
             var source: String?
             while let argument = rest.popFirst() {
                 switch argument {
+                case "--":
+                    self.arguments = Array(rest)
+                    rest = []
                 case "-n" where running, "--dry-run" where running: dryRun = true
                 case "-k" where running, "--keep-going" where running: keepGoing = true
                 case "--lines":
@@ -83,8 +98,7 @@ enum FrameCLI {
                     lines = name
                 case _ where argument.hasPrefix("-"): throw Usage(problem: "unknown option \(argument)")
                 default:
-                    guard source == nil else { throw Usage(problem: "one source at a time; put it in single quotes") }
-                    source = argument
+                    if source == nil { source = argument } else { sets.append(argument) }
                 }
             }
             guard let source else { throw Usage() }
@@ -96,7 +110,9 @@ enum FrameCLI {
             var context = [Frame.Binding(constant: "env", .object(variables.map {
                 Frame.Field(name: $0.key, value: .string($0.value), range: .point(0))
             }))]
+            context.append(.init(constant: "args", .array(arguments.map { .string($0) })))
             if let lines {
+                guard lines != "env", lines != "args" else { throw Usage(problem: "--lines cannot be named \(lines)") }
                 var values: [Frame.Value] = []
                 while let line = readLine() { values.append(.string(line)) }
                 context.append(.init(constant: lines, .array(values)))
@@ -112,7 +128,8 @@ enum FrameCLI {
     }
 
     static func run(_ script: Script) throws {
-        let commands = try ShellCommand.commands(in: script.value())
+        let commands = try ShellCommand.commands(in: script.value().selecting(script.sets))
+        guard !commands.isEmpty else { return log("frame: nothing to run") }
         if script.dryRun { return commands.forEach { print($0.line) } }
         var failures: [(line: String, status: Int32)] = []
         for (index, command) in commands.enumerated() {

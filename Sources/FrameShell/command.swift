@@ -67,6 +67,33 @@ public struct ShellFailure: Error, Sendable, Equatable, CustomStringConvertible 
 }
 
 public extension Frame.Value {
+    /// Sets by name: an object that is not itself a command.
+    private var sets: [Frame.Field]? {
+        guard case .object(let fields) = self, !fields.contains(where: { $0.name == "run" }) else { return nil }
+        return fields
+    }
+
+    /// The named sets of `.{ .web = [ … ], .books = [ … ] }`, joined in the order asked for; the value
+    /// itself when it has no sets. Sets are never all taken for want of a name.
+    func selecting(_ names: [String]) throws -> Frame.Value {
+        guard let sets else {
+            guard let name = names.first else { return self }
+            throw ShellFailure("no set named '\(name)': the source makes one value, not named sets")
+        }
+        let choices = sets.map(\.name).joined(separator: ", ")
+        guard !names.isEmpty else { throw ShellFailure("choose one or more of: \(choices)") }
+        if let twice = names.first(where: { name in names.filter { $0 == name }.count > 1 }) {
+            throw ShellFailure("'\(twice)' is chosen twice")
+        }
+        return .array(try names.flatMap { name in
+            guard let set = sets.first(where: { $0.name == name }) else {
+                throw ShellFailure("no set named '\(name)'; choose from: \(choices)")
+            }
+            guard case .array(let values) = set.value else { return [set.value] }
+            return values
+        })
+    }
+
     /// The value as lines: the elements of an array, or one line for a single value.
     func lines() throws -> [String] {
         let values = if case .array(let values) = self { values } else { [self] }
