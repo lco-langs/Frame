@@ -10,14 +10,17 @@ public enum Frame {
     ///     var settings: AgenticSettings = .{ .paths = .{ .ask = [scope] } };
     ///     settings.paths.deny = [];
     ///     let title = "Notes in \(scope.path)";
+    ///     func folder(name) { .{ .path = "~/\(name)", .sessions = .all } }
+    ///     let folders = [for name in ["work", "home"] { folder(name) }];
     ///
-    /// Bindings, imports and assignments around the shared value syntax (`ValueSyntax`).
+    /// Bindings, imports, functions and assignments around the shared value syntax (`ValueSyntax`).
     public static func language() throws -> Grammar.Language {
         let values = ValueSyntax.self
         return try Grammar.Language(
             name: "frame",
             start: Statements.document,
-            terminals: values.terminals + [.keyword("import"), .keyword("let"), .keyword("var")],
+            terminals: values.terminals + values.keywords
+                + ["import", "let", "var", "func", "return"].map { .keyword($0) },
             extras: values.extras,
             // Keywords lex whole only: `letter` is an identifier, not `let` + `ter`.
             word: values.identifier,
@@ -33,7 +36,7 @@ public enum Frame {
         static let value = ValueSyntax.value.field("value")
 
         static let document = Rule("document") {
-            Grammar.Either { importing; binding; assignment }.many()
+            Grammar.Either { importing; function; binding; assignment }.many()
         }
 
         /// Makes a registered module's types nameable.
@@ -51,6 +54,33 @@ public enum Frame {
             identifier.field("name", role: "variable")
             Grammar.Group { ":"; ValueSyntax.type.field("type") }.optional()
             "="
+            value
+        }.terminated(by: ";")
+
+        /// `func name(a, b) { value }`, or `{ let c = value; return value; }`.
+        static let function = Rule("function") {
+            Grammar.Terminal.keyword("func")
+            identifier.field("name", role: "function")
+            Grammar.parentheses { parameters.optional() }
+            Grammar.braces {
+                Grammar.Either {
+                    Grammar.Group { local.many(); returning }
+                    value
+                }
+            }
+        }
+
+        static let parameters = Grammar.List("parameters", of: identifier.field("parameter", role: "variable"))
+
+        static let local = Rule("local") {
+            Grammar.Terminal.keyword("let")
+            identifier.field("name", role: "variable")
+            "="
+            value
+        }.terminated(by: ";")
+
+        static let returning = Rule("return") {
+            Grammar.Terminal.keyword("return")
             value
         }.terminated(by: ";")
 

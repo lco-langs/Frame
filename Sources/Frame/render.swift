@@ -20,12 +20,15 @@ public extension Frame {
         }
     }
 
-    private static let keywords: Set<String> = ["import", "let", "var", "true", "false", "null"]
+    private static let keywords: Set<String> = [
+        "import", "let", "var", "func", "return", "for", "in", "true", "false", "null",
+    ]
 }
 
 public extension Frame.Document {
     /// The imports, then every binding as a declaration. Reassignments are
-    /// already folded into the bindings, so none are written.
+    /// already folded into the bindings, so none are written; neither are
+    /// functions and loops, whose values the bindings hold.
     var source: String {
         let renderer = FrameRenderer()
         let imports = imports.map { "import \($0.module);" }

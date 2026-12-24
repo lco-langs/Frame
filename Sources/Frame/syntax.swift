@@ -51,6 +51,18 @@ public extension Frame {
         case reference(Reference)
         /// `.name`: a member of the expected type, e.g. an enum case.
         case member(String)
+
+        /// As an interpolated string shows it; `nil` for what has no text of its own.
+        var text: String? {
+            switch self {
+            case .string(let text): text
+            case .member(let name): name
+            case .integer(let number): String(number)
+            case .decimal(let number): number.description
+            case .boolean(let flag): flag ? "true" : "false"
+            case .null, .object, .array, .reference, .interpolated: nil
+            }
+        }
     }
 
     /// A part of an interpolated string.
@@ -78,6 +90,7 @@ public extension Frame {
         public let range: PositionRange
     }
 
+    /// Loops and function calls are already replaced by the values they stand for.
     struct Document: Sendable, Equatable {
         public let imports: [Import]
         public let bindings: [Binding]
@@ -126,15 +139,10 @@ public extension Frame {
                 case .text(let text):
                     result += text
                 case .reference(let reference):
-                    switch try resolve(reference, visited: &visited) {
-                    case .string(let text): result += text
-                    case .member(let name): result += name
-                    case .integer(let number): result += String(number)
-                    case .decimal(let number): result += number.description
-                    case .boolean(let flag): result += flag ? "true" : "false"
-                    case .null, .object, .array, .reference, .interpolated:
+                    guard let text = try resolve(reference, visited: &visited).text else {
                         throw ResolutionFailure.not_text(reference)
                     }
+                    result += text
                 }
             }
             return result

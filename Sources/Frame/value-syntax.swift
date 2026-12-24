@@ -4,11 +4,11 @@ import GrammarPrimitives
 public extension Frame {
     /// Frame's value syntax, for another `Grammar.Language` to embed: strings, block strings,
     /// numbers, booleans, `null`, object literals `.{ .name = value }`, members `.name`,
-    /// calls `.name(value)`, arrays, references and type paths, with Frame's identifiers,
-    /// comments and whitespace.
+    /// calls `.name(value)`, arrays with loops, function calls `name(value)`, references and type
+    /// paths, with Frame's identifiers, comments and whitespace.
     ///
     /// A host language refers to `value` (any value) and `type` (a type path) in its own rules, and
-    /// starts its terminals and extras with these. Its keywords win over `identifier`, as
+    /// starts its terminals (`terminals` and `keywords`) and extras with these. Its keywords win over `identifier`, as
     /// `Grammar.Terminal.keyword` does. `highlights` cover what `value` uses; the host highlights its
     /// own (Frame: `type`, `:` and `;`).
     enum ValueSyntax {
@@ -23,6 +23,10 @@ public extension Frame {
         public static let terminals: [Grammar.Terminal] = [
             .quoted, .blockQuoted, number, identifier, .boolean, .null, .lineComment(), .blockComment
         ]
+
+        /// The reserved words `value` uses. Apart from `terminals`, for a host that takes only those
+        /// and has loops of its own.
+        public static let keywords: [Grammar.Terminal] = [.keyword("for"), .keyword("in")]
 
         public static let extras: [any Grammar.Composable] = [
             Grammar.whitespace, Grammar.Terminal.lineComment(), Grammar.Terminal.blockComment
@@ -39,6 +43,7 @@ public extension Frame {
                 Grammar.Terminal.null
                 object
                 array
+                invocation
                 reference
                 call
                 member
@@ -69,8 +74,16 @@ public extension Frame {
         static let call: Rule = .init("call") {
             "."
             identifier.field("name", role: "function")
-            Grammar.parentheses { items.optional() }
+            Grammar.parentheses { arguments.optional() }
         }
+
+        /// A function's value: `name(value, value)`.
+        static let invocation: Rule = .init("invocation") {
+            identifier.field("name", role: "function")
+            Grammar.parentheses { arguments.optional() }
+        }
+
+        static let arguments: List = .init("arguments", of: value.field("argument"))
 
         /// A member of the expected type, e.g. `.review` or `.all`.
         static let member = Rule("member") {
@@ -82,7 +95,16 @@ public extension Frame {
             Grammar.brackets { items.optional() }
         }
 
-        static let items: List = .init("array_items", of: value.field("element"))
+        static let items: List = .init("array_items", of: Either { loop; value }.field("element"))
+
+        /// Its body's elements in the array, once for each element of `sequence`.
+        static let loop: Rule = .init("loop") {
+            Grammar.Terminal.keyword("for")
+            identifier.field("name", role: "variable")
+            Grammar.Terminal.keyword("in")
+            value.field("sequence")
+            Grammar.braces { Either { loop; value }.field("body") }
+        }
 
         public static let highlights: [Grammar.Highlight] = [
             .symbol(.terminal(identifier.name), within: reference.name, role: "variable")

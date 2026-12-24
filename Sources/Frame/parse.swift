@@ -62,7 +62,8 @@ private struct Adapter {
 
     func document(_ node: GrammarParser.Node) throws -> Frame.Document {
         var imports: [Frame.Import] = []
-        var bindings: [Frame.Binding] = []
+        var bindings: [Draft] = []
+        var functions: [FrameFunction] = []
         for child in node.children {
             switch child.name {
             case "import":
@@ -79,16 +80,76 @@ private struct Adapter {
                     throw failure("'\(binding.name)' is already declared", at: child)
                 }
                 bindings.append(binding)
+            case "function":
+                let function = try self.function(child)
+                guard !functions.contains(where: { $0.name == function.name }) else {
+                    throw failure("'\(function.name)' is already declared", at: child)
+                }
+                functions.append(function)
             case "assignment":
                 try assign(child, in: &bindings)
             default:
                 continue
             }
         }
-        return Frame.Document(imports: imports, bindings: bindings)
+        if let function = functions.first(where: { function in bindings.contains { $0.name == function.name } }) {
+            throw failure("'\(function.name)' is already declared", at: function.node)
+        }
+        let expander = try FrameExpander(
+            bindings: Dictionary(uniqueKeysWithValues: bindings.map { ($0.name, $0.value) }),
+            functions: functions,
+            map: map
+        )
+        return Frame.Document(imports: imports, bindings: try bindings.map { draft in
+            Frame.Binding(
+                name: draft.name,
+                mutability: draft.mutability,
+                type: draft.type,
+                value: try expander.value(of: draft.value),
+                range: draft.range
+            )
+        })
     }
 
-    func binding(_ node: GrammarParser.Node) throws -> Frame.Binding {
+    /// A binding before its loops and function calls are expanded.
+    struct Draft {
+        let name: String
+        let mutability: Frame.Binding.Mutability
+        let type: Frame.Reference?
+        var value: FrameExpression
+        let range: PositionRange
+    }
+
+    func function(_ node: GrammarParser.Node) throws -> FrameFunction {
+        guard let name = node.children.first(where: { $0.field == "name" })?.text else {
+            throw failure("Missing function name", at: node)
+        }
+        let parameters = node.children.first { $0.name == "parameters" }.map(self.parameters) ?? []
+        guard Set(parameters).count == parameters.count else {
+            throw failure("Two parameters of '\(name)' have the same name", at: node)
+        }
+        let locals = try node.children.filter { $0.name == "local" }.map { local in
+            guard let name = local.children.first(where: { $0.field == "name" })?.text,
+                  let value = local.children.first(where: { $0.field == "value" }) else {
+                throw failure("Incomplete declaration", at: local)
+            }
+            return FrameFunction.Local(name: name, value: try self.value(value), node: local)
+        }
+        let body = node.children.first { $0.name == "return" } ?? node
+        guard let result = body.children.first(where: { $0.field == "value" }) else {
+            throw failure("'\(name)' returns nothing", at: node)
+        }
+        return FrameFunction(name: name, parameters: parameters, locals: locals,
+                             result: try self.value(result), node: node)
+    }
+
+    func parameters(_ node: GrammarParser.Node) -> [String] {
+        node.children.flatMap { child in
+            child.name == "parameters" ? parameters(child) : child.field == "parameter" ? [child.text ?? ""] : []
+        }
+    }
+
+    func binding(_ node: GrammarParser.Node) throws -> Draft {
         guard let mutability = node.children.first(where: { $0.field == "mutability" }).flatMap(text),
               let name = node.children.first(where: { $0.field == "name" })?.text,
               let value = node.children.first(where: { $0.field == "value" }) else {
@@ -97,7 +158,7 @@ private struct Adapter {
         let type = try node.children.first(where: { $0.field == "type" }).map { type in
             try Frame.Reference(components: type.children.compactMap { $0.name == "identifier" ? $0.text : nil })
         }
-        return Frame.Binding(
+        return Draft(
             name: name,
             mutability: mutability == "let" ? .constant : .variable,
             type: type,
@@ -107,7 +168,7 @@ private struct Adapter {
     }
 
     /// `name = value;` replaces a `var`; `name.a.b = value;` one field in it.
-    func assign(_ node: GrammarParser.Node, in bindings: inout [Frame.Binding]) throws {
+    func assign(_ node: GrammarParser.Node, in bindings: inout [Draft]) throws {
         guard let target = node.children.first(where: { $0.field == "target" }),
               let value = node.children.first(where: { $0.field == "value" }) else {
             throw failure("Incomplete assignment", at: node)
@@ -120,41 +181,34 @@ private struct Adapter {
         guard binding.mutability == .variable else {
             throw failure("'\(binding.name)' is a let constant", at: node)
         }
-        let replaced = try setting(
+        bindings[index].value = try setting(
             binding.value,
             at: Array(path.dropFirst()),
             to: try self.value(value),
             range: try map.legacyRange(node.range),
             node: node
         )
-        bindings[index] = Frame.Binding(
-            name: binding.name,
-            mutability: binding.mutability,
-            type: binding.type,
-            value: replaced,
-            range: binding.range
-        )
     }
 
     func setting(
-        _ value: Frame.Value,
+        _ value: FrameExpression,
         at path: [String],
-        to new: Frame.Value,
+        to new: FrameExpression,
         range: PositionRange,
         node: GrammarParser.Node
-    ) throws -> Frame.Value {
+    ) throws -> FrameExpression {
         guard let name = path.first else { return new }
         guard case .object(var fields) = value else {
             throw failure("'\(name)' is not inside an object literal", at: node)
         }
         if let index = fields.firstIndex(where: { $0.name == name }) {
-            fields[index] = Frame.Field(
+            fields[index] = FrameExpression.Field(
                 name: name,
                 value: try setting(fields[index].value, at: Array(path.dropFirst()), to: new, range: range, node: node),
                 range: range
             )
         } else {
-            fields.append(Frame.Field(
+            fields.append(FrameExpression.Field(
                 name: name,
                 value: try setting(.object([]), at: Array(path.dropFirst()), to: new, range: range, node: node),
                 range: range
@@ -167,8 +221,8 @@ private struct Adapter {
         node.text ?? node.children.first.flatMap(text)
     }
 
-    func fields(in node: GrammarParser.Node) throws -> [Frame.Field] {
-        var fields: [Frame.Field] = []
+    func fields(in node: GrammarParser.Node) throws -> [FrameExpression.Field] {
+        var fields: [FrameExpression.Field] = []
         for child in node.children {
             if child.name == "field" {
                 guard let name = child.children.first(where: { $0.field == "name" })?.text,
@@ -185,7 +239,7 @@ private struct Adapter {
         return fields
     }
 
-    func value(_ node: GrammarParser.Node) throws -> Frame.Value {
+    func value(_ node: GrammarParser.Node) throws -> FrameExpression {
         switch node.name {
         case "value":
             guard let child = node.children.first else { throw failure("Missing Frame value", at: node) }
@@ -202,37 +256,42 @@ private struct Adapter {
                 guard let decimal = Decimal(string: raw, locale: Locale(identifier: "en_US_POSIX")) else {
                     throw failure("Invalid decimal literal", at: node)
                 }
-                return .decimal(decimal)
+                return .value(.decimal(decimal))
             }
             guard let integer = Int(raw) else { throw failure("Integer out of range", at: node) }
-            return .integer(integer)
+            return .value(.integer(integer))
         case "boolean":
             guard let raw = node.text else { throw failure("Missing boolean literal", at: node) }
-            return .boolean(raw == "true")
+            return .value(.boolean(raw == "true"))
         case "null":
-            return .null
+            return .value(.null)
         case "reference":
             let components = node.children.compactMap { child in
                 child.name == "identifier" ? child.text : nil
             }
-            return .reference(try Frame.Reference(components: components))
+            return .reference(try Frame.Reference(components: components), node)
         case "member":
             guard let name = node.children.first(where: { $0.field == "name" })?.text else {
                 throw failure("Missing member name", at: node)
             }
-            return .member(name)
+            return .value(.member(name))
         case "call":
             // `.name(value)` is the one-field object `.{ .name = value }`; `.name(a, b)` makes the
             // field an array, and `.name()` is the plain member `.name`.
             guard let name = node.children.first(where: { $0.field == "name" })?.text else {
                 throw failure("Missing call name", at: node)
             }
-            let arguments = try node.children.first(where: { $0.name == "array_items" }).map(arrayItems) ?? []
+            let arguments = try self.arguments(in: node)
             switch arguments.count {
-            case 0: return .member(name)
+            case 0: return .value(.member(name))
             case 1: return .object([.init(name: name, value: arguments[0], range: try map.legacyRange(node.range))])
-            default: return .object([.init(name: name, value: .array(arguments), range: try map.legacyRange(node.range))])
+            default: return .object([.init(name: name, value: .array(arguments.map { .value($0) }), range: try map.legacyRange(node.range))])
             }
+        case "invocation":
+            guard let name = node.children.first(where: { $0.field == "name" })?.text else {
+                throw failure("Missing function name", at: node)
+            }
+            return .call(.init(function: name, arguments: try arguments(in: node), node: node))
         case "literal":
             return .object(try fields(in: node))
         case "array":
@@ -245,13 +304,35 @@ private struct Adapter {
         }
     }
 
-    func arrayItems(_ node: GrammarParser.Node) throws -> [Frame.Value] {
-        var values: [Frame.Value] = []
-        for child in node.children {
-            if child.name == "value" { values.append(try value(child)) }
-            if child.name == "array_items" { values.append(contentsOf: try arrayItems(child)) }
+    func arrayItems(_ node: GrammarParser.Node) throws -> [FrameExpression.Element] {
+        try node.children.flatMap { child -> [FrameExpression.Element] in
+            switch child.name {
+            case "value", "loop": [try element(child)]
+            case "array_items": try arrayItems(child)
+            default: []
+            }
         }
-        return values
+    }
+
+    func element(_ node: GrammarParser.Node) throws -> FrameExpression.Element {
+        guard node.name == "loop" else { return .value(try value(node)) }
+        guard let name = node.children.first(where: { $0.field == "name" })?.text,
+              let sequence = node.children.first(where: { $0.field == "sequence" }),
+              let body = node.children.first(where: { $0.field == "body" }) else {
+            throw failure("Incomplete loop", at: node)
+        }
+        return .loop(.init(name: name, sequence: try value(sequence), body: try element(body), node: node))
+    }
+
+    /// The values between the parentheses of a call; `arguments` nests like every list.
+    func arguments(in node: GrammarParser.Node) throws -> [FrameExpression] {
+        try node.children.flatMap { child -> [FrameExpression] in
+            switch child.name {
+            case "value": [try value(child)]
+            case "arguments": try arguments(in: child)
+            default: []
+            }
+        }
     }
 
     /// The line after the opening `"""` starts the text; the closing `"""`
@@ -274,7 +355,7 @@ private struct Adapter {
     }
 
     /// The text between the quotes, with escapes replaced; interpolated when it has a `\(path)`.
-    func string(_ content: String, at node: GrammarParser.Node) throws -> Frame.Value {
+    func string(_ content: String, at node: GrammarParser.Node) throws -> FrameExpression {
         let scalars = Array(content.unicodeScalars)
         var segments: [Frame.Segment] = []
         var result = String.UnicodeScalarView()
@@ -327,9 +408,9 @@ private struct Adapter {
             }
             index += 1
         }
-        guard !segments.isEmpty else { return .string(String(result)) }
+        guard !segments.isEmpty else { return .value(.string(String(result))) }
         if !result.isEmpty { segments.append(.text(String(result))) }
-        return .interpolated(segments)
+        return .interpolated(segments, node)
     }
 
     func failure(_ message: String, at node: GrammarParser.Node) -> Frame.SyntaxFailure {

@@ -411,7 +411,7 @@ enum FrameTestSuite {
             let host = try Grammar.Language(
                 name: "host",
                 start: Grammar.Rule("document") { statement.many() },
-                terminals: values.terminals + [emit],
+                terminals: values.terminals + values.keywords + [emit],
                 extras: values.extras,
                 highlights: values.highlights
             )
@@ -520,6 +520,120 @@ enum FrameTestSuite {
             }
         }
 
+        Test("a loop adds its body to the array for each element") {
+            let document = try Frame.parse(#"""
+                let products = [for name in names { "t_\(name)" }];
+                let names = ["frame", "roots"];
+                let clients = [.{ .dog = "Mauro" }, kenzo];
+                let kenzo = .{ .dog = "Kenzo" };
+                let dogs = ["Penny", for client in clients { client.dog }, "Rex",];
+                let lines = [for client in clients { "for \(client.dog)" }];
+                let pairs = [for name in names { for mode in [.debug, .release] { .{ .name = name, .mode = mode } } }];
+                let chained = [for product in products { product }];
+                let beside = .{ .names = ["a"], .upper = [for name in beside.names { "\(name)!" }] };
+                let none = [for name in [] { name }];
+                var extra = ["x"];
+                let last = [for item in extra { item }];
+                extra = ["y", "z"];
+                """#)
+            struct Pair: Decodable, Equatable { let name: String; let mode: String }
+            struct Beside: Decodable { let names: [String]; let upper: [String] }
+            func strings(_ name: String) throws -> [String] { try document.decode([String].self, binding: name) }
+            try Expect.equal(document.binding(named: "products")?.value, .array([.string("t_frame"), .string("t_roots")]),
+                             "plain strings, over an array declared later")
+            try Expect.equal(try strings("dogs"), ["Penny", "Mauro", "Kenzo", "Rex"], "between other elements, through a reference")
+            try Expect.equal(try strings("lines"), ["for Mauro", "for Kenzo"], "interpolated fields")
+            try Expect.equal(try document.decode([Pair].self, binding: "pairs"), [
+                .init(name: "frame", mode: "debug"), .init(name: "frame", mode: "release"),
+                .init(name: "roots", mode: "debug"), .init(name: "roots", mode: "release"),
+            ], "nested loops make one array")
+            try Expect.equal(try strings("chained"), ["t_frame", "t_roots"], "over what another loop made")
+            try Expect.equal(try document.decode(Beside.self, binding: "beside").upper, ["a!"], "over the field beside it")
+            try Expect.equal(try strings("none"), [], "nothing to run over")
+            try Expect.equal(try strings("last"), ["y", "z"], "a var's last value")
+            let rendered = try Frame.parse(document.source)
+            try Expect.equal(rendered.binding(named: "products")?.value, document.binding(named: "products")?.value,
+                             "written back as the values")
+        }
+
+        Test("a function stands for its result; return may be left out of a single value") {
+            let document = try Frame.parse(#"""
+                func product(name) { "t_\(name)" }
+                func explicit(name) { return product(name); }
+                func fallback() { .ask }
+                func size(amount) { .gigabytes(amount) }
+                func grant(tool, mode) {
+                    let note = "for \(tool)";
+                    let label = "\(note) (\(mode))";
+                    return .{ .tool = tool, .mode = mode, .note = label };
+                }
+                func grants(tools, mode) { [for tool in tools { grant(tool, mode) }] }
+                func title(client) { "Plan for \(client.dog)" }
+                func same(value) { value }
+
+                let client = .{ .dog = "Mauro" };
+                let text = product("a");
+                let returned = explicit("a");
+                let member = fallback();
+                let limit = size(2.5);
+                let settings = .{ .grants = grants(["gm", "sbm"], .allow) };
+                let named = title(client);
+                let inline = title(.{ .dog = "Kenzo" });
+                let reference = same(client);
+                let dotted = .product("a");
+                let looped = [for item in grants(["gm"], .ask) { item.note }];
+                """#)
+            struct Grant: Decodable, Equatable { let tool: String; let mode: String; let note: String }
+            struct Settings: Decodable { let grants: [Grant] }
+            func value(_ name: String) -> Frame.Value? { document.binding(named: name)?.value }
+            try Expect.equal(value("text"), .string("t_a"), "implicit return")
+            try Expect.equal(value("returned"), .string("t_a"), "explicit return, one function calling another")
+            try Expect.equal(value("member"), .member("ask"), "no parameters")
+            try Expect.equal(try document.decode([String: Double].self, binding: "limit"), ["gigabytes": 2.5], "a dotted call")
+            try Expect.equal(try document.decode(Settings.self, binding: "settings").grants, [
+                .init(tool: "gm", mode: "allow", note: "for gm (allow)"),
+                .init(tool: "sbm", mode: "allow", note: "for sbm (allow)"),
+            ], "locals, and a loop in a function")
+            try Expect.equal(try document.resolve(.init(components: ["named"])), .string("Plan for Mauro"),
+                             "a parameter hides a binding of the same name")
+            try Expect.equal(value("inline"), .string("Plan for Kenzo"), "an object argument")
+            try Expect.equal(value("reference"), .reference(try .init(components: ["client"])), "a reference stays one")
+            guard case .object(let dotted)? = value("dotted") else { throw Frame.SyntaxFailure(.init("Expected an object")) }
+            try Expect.equal(dotted.map(\.name), ["product"], "with a dot it is the one-field object")
+            try Expect.equal(try document.decode([String].self, binding: "looped"), ["for gm (ask)"], "a loop over a call")
+        }
+
+        Test("loops and functions fail at the line that is wrong") {
+            for (source, expected) in [
+                ("let a = 1;\nlet b = [for x in a { x }];", "2:10: A loop runs over an array"),
+                ("let b = [for x in a { x }];", "1:10: Cannot loop: nothing named 'a' is declared"),
+                ("let a = [for x in a { x }];", "1:10: Cannot loop: 'a' refers to itself"),
+                ("let a = [1];\nlet b = [for a in a { a }];", "2:10: 'a' is already declared"),
+                ("let b = [for x in [1] { x.y }];", "1:25: 'x.y' is not an object, so it has no fields"),
+                ("let b = [for x in [.{ .a = 1 }] { x.y }];", "1:35: 'x.y': no field 'y'"),
+                ("let b = [for x in [[1]] { \"\\(x)\" }];", "1:27: 'x' has no text, so it cannot be interpolated"),
+                ("let a = f(1);", "1:9: No function named 'f' in this file"),
+                ("func f(a) { a }\nlet b = f();", "2:9: 'f(a)' takes 1 arguments, found 0"),
+                ("func f(a) { g(a) }\nfunc g(a) { f(a) }", "1:1: 'f' calls itself; functions cannot recurse"),
+                ("func f(a, a) { a }", "1:1: Two parameters of 'f' have the same name"),
+                ("func f(a) { let a = 1; return a; }", "1:13: 'a' is already declared"),
+                ("func f() { 1 }\nfunc f() { 2 }", "2:1: 'f' is already declared"),
+                ("func f() { 1 }\nlet f = 1;", "1:1: 'f' is already declared"),
+            ] {
+                do {
+                    _ = try Frame.parse(source)
+                    try Expect.true(false, "must fail: \(source)")
+                } catch let failure as Frame.SyntaxFailure {
+                    try Expect.equal(failure.description, expected, source)
+                }
+            }
+            let ten = "[1, 2, 3, 4, 5, 6, 7, 8, 9, 10]"
+            let loops = "abcdef".map { "for \($0) in \(ten) { " }.joined()
+            try Expect.throwsError("a million passes") {
+                _ = try Frame.parse("let many = [\(loops)a\(String(repeating: " }", count: 6))];")
+            }
+        }
+
         Test("syntax failures") {
             let invalid = [
                 "let name = \"missing-semicolon\"",
@@ -531,6 +645,9 @@ enum FrameTestSuite {
                 "let config = .{ x = true };",
                 "let config = .{ .x: true };",
                 "let value = 01;",
+                // Tree-sitter reads a keyword as a name where only a name fits, so not in the parity samples.
+                "let for = 1;",
+                "let func = 1;",
                 "import;",
                 "let a: = 1;",
                 "# hash comments are gone\nlet a = 1;",
@@ -655,6 +772,16 @@ private enum FrameParity {
             ("let text = \"\"\"\n    a \"b\" \"\"c\"\"\n    \"\"\";", true),
             ("let text = \"\"\"inline\"\"\"; let next = \"x\";", true),
             ("let title = \"for \\(client.dog)\";", true),
+            ("let a = [1, for x in xs { x }, for x in xs { for y in x.ys { .{ .a = y } } },];", true),
+            ("func f() { 1 } func g(a, b,) { let c = a; return [c, b]; } let x = f(); let y = g(f(), [1]);", true),
+            ("func f(a) { return a; }", true),
+            ("let format = 1; let index = [format]; let functions = index; let returned = 1;", true),
+            ("let a = for x in xs { x };", false),
+            ("let a = .f(for x in xs { x });", false),
+            ("let a = [for x in xs { x; }];", false),
+            ("func f(a) { let b = a; b }", false),
+            ("func f(a) { }", false),
+            ("func f(a) { return a }", false),
             ("let a = \"\"\"x\"\"\"; let b = \"\"\"y\"\"\";", true),
             ("let text = \"\"\"\n    unterminated\n;", false),
             ("let name = \"missing semicolon\"", false),
