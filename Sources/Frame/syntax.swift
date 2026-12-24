@@ -40,6 +40,8 @@ public extension Frame {
 
     indirect enum Value: Sendable, Equatable {
         case string(String)
+        /// A string with references in it, `"\(client.dog) waits"`; `Document.text(of:)` is its text.
+        case interpolated([Segment])
         case integer(Int)
         case decimal(Decimal)
         case boolean(Bool)
@@ -49,6 +51,14 @@ public extension Frame {
         case reference(Reference)
         /// `.name`: a member of the expected type, e.g. an enum case.
         case member(String)
+    }
+
+    /// A part of an interpolated string.
+    enum Segment: Sendable, Equatable {
+        /// With escapes replaced.
+        case text(String)
+        /// `\(path)`
+        case reference(Reference)
     }
 
     struct Import: Sendable, Equatable {
@@ -81,10 +91,61 @@ public extension Frame {
             bindings.first { $0.name == name }
         }
 
-        /// Resolve a qualified accessor without coercing it into a string.
+        /// This document with `context` in scope for references, as when several files form one
+        /// configuration. A name this document declares itself keeps its own value.
+        public func including(_ context: [Binding]) -> Document {
+            let own = Set(bindings.map(\.name))
+            return Document(imports: imports, bindings: bindings + context.filter { !own.contains($0.name) })
+        }
+
+        /// The value a qualified accessor names, never itself a reference or an interpolated
+        /// string: those are followed.
         public func resolve(_ reference: Reference) throws -> Value {
             var visited: Set<Reference> = []
             return try resolve(reference, visited: &visited)
+        }
+
+        /// `value` itself, unless it is a reference or an interpolated string: then what it
+        /// stands for. Values inside an object or array stay as written.
+        public func resolve(_ value: Value) throws -> Value {
+            var visited: Set<Reference> = []
+            return try resolve(value, visited: &visited)
+        }
+
+        /// The text of an interpolated string. Every reference in it must name a string, member,
+        /// number or boolean.
+        public func text(of segments: [Segment]) throws -> String {
+            var visited: Set<Reference> = []
+            return try text(of: segments, visited: &visited)
+        }
+
+        private func text(of segments: [Segment], visited: inout Set<Reference>) throws -> String {
+            var result = ""
+            for segment in segments {
+                switch segment {
+                case .text(let text):
+                    result += text
+                case .reference(let reference):
+                    switch try resolve(reference, visited: &visited) {
+                    case .string(let text): result += text
+                    case .member(let name): result += name
+                    case .integer(let number): result += String(number)
+                    case .decimal(let number): result += number.description
+                    case .boolean(let flag): result += flag ? "true" : "false"
+                    case .null, .object, .array, .reference, .interpolated:
+                        throw ResolutionFailure.not_text(reference)
+                    }
+                }
+            }
+            return result
+        }
+
+        private func resolve(_ value: Value, visited: inout Set<Reference>) throws -> Value {
+            switch value {
+            case .reference(let reference): try resolve(reference, visited: &visited)
+            case .interpolated(let segments): .string(try text(of: segments, visited: &visited))
+            default: value
+            }
         }
 
         private func resolve(_ reference: Reference, visited: inout Set<Reference>) throws -> Value {
@@ -106,10 +167,7 @@ public extension Frame {
                 guard matches.count == 1 else { throw ResolutionFailure.ambiguous(reference) }
                 resolved = field.value
             }
-            if case .reference(let nested) = resolved {
-                resolved = try resolve(nested, visited: &visited)
-            }
-            return resolved
+            return try resolve(resolved, visited: &visited)
         }
     }
 
@@ -118,6 +176,8 @@ public extension Frame {
         case missing(Reference)
         case ambiguous(Reference)
         case not_object(Reference)
+        /// Interpolated, but `null`, an object or an array.
+        case not_text(Reference)
         case cycle(Reference)
     }
 }
@@ -136,6 +196,8 @@ extension Frame.ResolutionFailure: CustomStringConvertible {
             return "'\(name(reference))' is ambiguous"
         case .not_object(let reference):
             return "'\(name(reference))' is not an object, so it has no fields"
+        case .not_text(let reference):
+            return "'\(name(reference))' has no text, so it cannot be interpolated"
         case .cycle(let reference):
             return "'\(name(reference))' refers to itself"
         }

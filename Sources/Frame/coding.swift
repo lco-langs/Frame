@@ -94,8 +94,7 @@ private struct FrameDecoder: Decoder {
     var userInfo: [CodingUserInfoKey: Any] { [:] }
 
     func effectiveValue() throws -> Frame.Value {
-        guard case .reference(let reference) = value, references == .resolve else { return value }
-        return try document.resolve(reference)
+        references == .resolve ? try document.resolve(value) : value
     }
 
     func mismatch(_ type: Any.Type) -> DecodingError {

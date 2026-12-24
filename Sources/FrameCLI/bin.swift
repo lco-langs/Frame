@@ -1,23 +1,38 @@
 import Foundation
 import Frame
 
-/// `frame json <file>`: every binding of a Frame file as one JSON object,
-/// references resolved, `.member` values as strings. For scripts that read
-/// Frame configuration without a Swift type for it.
+/// `frame json [--scope <file>]… <file>`: every binding of a Frame file as one
+/// JSON object, references and `\(path)` resolved, `.member` values as strings.
+/// For scripts that read Frame configuration without a Swift type for it.
+/// `--scope` makes another file's bindings nameable; they are not printed.
 @main
 enum FrameCLI {
     static func main() {
-        let arguments = Array(CommandLine.arguments.dropFirst())
-        guard arguments.count == 2, arguments[0] == "json" else {
-            FileHandle.standardError.write(Data("usage: frame json <file.frame>\n".utf8))
+        guard let invocation = Invocation(CommandLine.arguments.dropFirst()) else {
+            FileHandle.standardError.write(Data("usage: frame json [--scope <file.frame>]... <file.frame>\n".utf8))
             exit(64)
         }
-        let path = arguments[1]
+        // The file being read, for the error message.
+        var path = invocation.file
         do {
-            let source = try String(contentsOfFile: path, encoding: .utf8)
-            let document = try Frame.parse(source, filePath: path)
+            var context: [Frame.Binding] = []
+            for scope in invocation.scopes {
+                path = scope
+                for binding in try parse(scope).bindings {
+                    guard !context.contains(where: { $0.name == binding.name }) else {
+                        throw Failure.declared_twice(binding.name)
+                    }
+                    context.append(binding)
+                }
+            }
+            path = invocation.file
+            let own = try parse(path)
+            if let shared = own.bindings.first(where: { binding in context.contains { $0.name == binding.name } }) {
+                throw Failure.declared_twice(shared.name)
+            }
+            let document = own.including(context)
             var object: [String: Any] = [:]
-            for binding in document.bindings {
+            for binding in own.bindings {
                 object[binding.name] = try json(binding.value, in: document)
             }
             let data = try JSONSerialization.data(
@@ -32,9 +47,41 @@ enum FrameCLI {
         }
     }
 
+    struct Invocation {
+        var scopes: [String] = []
+        let file: String
+
+        init?(_ arguments: ArraySlice<String>) {
+            guard arguments.first == "json" else { return nil }
+            var rest = arguments.dropFirst()
+            while rest.first == "--scope" {
+                guard let scope = rest.dropFirst().first else { return nil }
+                scopes.append(scope)
+                rest = rest.dropFirst(2)
+            }
+            guard rest.count == 1, let file = rest.first else { return nil }
+            self.file = file
+        }
+    }
+
+    enum Failure: Error, CustomStringConvertible {
+        case declared_twice(String)
+
+        var description: String {
+            switch self {
+            case .declared_twice(let name): "'\(name)' is also declared in another file in scope"
+            }
+        }
+    }
+
+    static func parse(_ path: String) throws -> Frame.Document {
+        try Frame.parse(try FrameFiles.read(URL(fileURLWithPath: path)), filePath: path)
+    }
+
     static func json(_ value: Frame.Value, in document: Frame.Document) throws -> Any {
         switch value {
         case .string(let string): return string
+        case .interpolated(let segments): return try document.text(of: segments)
         case .integer(let integer): return integer
         case .decimal(let decimal): return NSDecimalNumber(decimal: decimal)
         case .boolean(let boolean): return boolean

@@ -57,7 +57,9 @@ private struct FrameRenderer {
             let lines = values.map { "\(inner)\(self.value($0, depth: depth + 1))," }
             return "[\n" + lines.joined(separator: "\n") + "\n\(outer)]"
         case .string(let text) where text.contains("\n"):
-            return block(text, indent: inner)
+            return block([.text(text)], indent: inner)
+        case .interpolated(let segments) where segments.contains(where: Self.breaksLine):
+            return block(segments, indent: inner)
         default:
             return inline(value) ?? ""
         }
@@ -67,7 +69,9 @@ private struct FrameRenderer {
     func inline(_ value: Frame.Value) -> String? {
         switch value {
         case .string(let text):
-            return text.contains("\n") ? nil : quoted(text)
+            return text.contains("\n") ? nil : quoted([.text(text)])
+        case .interpolated(let segments):
+            return segments.contains(where: Self.breaksLine) ? nil : quoted(segments)
         case .integer(let number):
             return String(number)
         case .decimal(let number):
@@ -98,14 +102,32 @@ private struct FrameRenderer {
         }
     }
 
-    func quoted(_ text: String) -> String {
-        "\"" + escaped(text, quotes: true, newlines: true) + "\""
+    static func breaksLine(_ segment: Frame.Segment) -> Bool {
+        guard case .text(let text) = segment else { return false }
+        return text.contains("\n")
+    }
+
+    func quoted(_ segments: [Frame.Segment]) -> String {
+        "\"" + escaped(segments, quotes: true, newlines: true) + "\""
+    }
+
+    func escaped(_ segments: [Frame.Segment], quotes: Bool, newlines: Bool) -> String {
+        segments.map { segment in
+            switch segment {
+            case .text(let text): escaped(text, quotes: quotes, newlines: newlines)
+            case .reference(let reference): "\\(\(reference.description))"
+            }
+        }.joined()
     }
 
     /// The closing quotes sit on their own line at `indent`, which every
     /// line drops again when parsed.
-    func block(_ text: String, indent: String) -> String {
-        let body = escaped(text, quotes: text.contains("\"\"\""), newlines: false)
+    func block(_ segments: [Frame.Segment], indent: String) -> String {
+        let quotes = segments.contains { segment in
+            guard case .text(let text) = segment else { return false }
+            return text.contains("\"\"\"")
+        }
+        let body = escaped(segments, quotes: quotes, newlines: false)
         let lines = body.split(separator: "\n", omittingEmptySubsequences: false)
             .map { $0.isEmpty ? "" : indent + $0 }
         return "\"\"\"\n" + lines.joined(separator: "\n") + "\n\(indent)\"\"\""

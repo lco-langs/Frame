@@ -192,10 +192,10 @@ private struct Adapter {
             return try value(child)
         case "quoted":
             guard let raw = node.text, raw.count >= 2 else { throw failure("Missing string literal", at: node) }
-            return .string(try unescape(String(raw.dropFirst().dropLast()), at: node))
+            return try string(String(raw.dropFirst().dropLast()), at: node)
         case "block_quoted":
             guard let raw = node.text, raw.count >= 6 else { throw failure("Missing block string", at: node) }
-            return .string(try unescape(try dedent(String(raw.dropFirst(3).dropLast(3)), at: node), at: node))
+            return try string(try dedent(String(raw.dropFirst(3).dropLast(3)), at: node), at: node)
         case "number":
             guard let raw = node.text else { throw failure("Missing numeric literal", at: node) }
             if raw.contains(".") {
@@ -273,9 +273,10 @@ private struct Adapter {
         }.joined(separator: "\n")
     }
 
-    /// The text between the quotes, with escapes replaced.
-    func unescape(_ content: String, at node: GrammarParser.Node) throws -> String {
+    /// The text between the quotes, with escapes replaced; interpolated when it has a `\(path)`.
+    func string(_ content: String, at node: GrammarParser.Node) throws -> Frame.Value {
         let scalars = Array(content.unicodeScalars)
+        var segments: [Frame.Segment] = []
         var result = String.UnicodeScalarView()
         var index = 0
         while index < scalars.count {
@@ -292,6 +293,20 @@ private struct Adapter {
             case "t": result.append("\t")
             case "\"": result.append("\"")
             case "\\": result.append("\\")
+            case "(":
+                guard let end = scalars[index...].firstIndex(of: ")") else {
+                    throw failure("Missing ')' after \\( in a string", at: node)
+                }
+                var path = String.UnicodeScalarView()
+                path.append(contentsOf: scalars[(index + 1)..<end])
+                let components = String(path).split(separator: ".", omittingEmptySubsequences: false).map(String.init)
+                guard components.allSatisfy(Frame.isIdentifier) else {
+                    throw failure("'\(String(path))' cannot be interpolated; expected a name or a path such as client.dog", at: node)
+                }
+                if !result.isEmpty { segments.append(.text(String(result))) }
+                segments.append(.reference(try Frame.Reference(components: components)))
+                result = String.UnicodeScalarView()
+                index = end
             case "u":
                 guard index + 1 < scalars.count, scalars[index + 1] == "{" else {
                     throw failure("Expected '{' after unicode escape", at: node)
@@ -312,7 +327,9 @@ private struct Adapter {
             }
             index += 1
         }
-        return String(result)
+        guard !segments.isEmpty else { return .string(String(result)) }
+        if !result.isEmpty { segments.append(.text(String(result))) }
+        return .interpolated(segments)
     }
 
     func failure(_ message: String, at node: GrammarParser.Node) -> Frame.SyntaxFailure {

@@ -113,11 +113,10 @@ public extension Frame {
         in environment: Environment,
         context: [Binding]
     ) throws {
-        let own = Set(document.bindings.map(\.name))
-        let visible = context
-            .filter { !own.contains($0.name) }
-            .map { Binding(name: $0.name, mutability: $0.mutability, type: nil, value: $0.value, range: $0.range) }
-        try check(Document(imports: document.imports, bindings: document.bindings + visible), in: environment)
+        let untyped = context.map {
+            Binding(name: $0.name, mutability: $0.mutability, type: nil, value: $0.value, range: $0.range)
+        }
+        try check(document.including(untyped), in: environment)
     }
 
     /// Every failure, for editors: a type's schema reports all its problems

@@ -431,6 +431,95 @@ enum FrameTestSuite {
             }
         }
 
+        Test("an interpolated string takes the text of what it names") {
+            let source = #"""
+                let client = .{ .dog = "Mauro", .sessions = 6, .price = 12.5, .paid = false, .mode = .home };
+                let title = "Plan for \(client.dog)";
+                let nested = "\(title), \(client.sessions) x \(client.price) \(client.paid) \(client.mode)";
+                let alias = nested;
+                let intro = """
+                    \(client.dog) waits.
+                      "\(client.dog)" \\(client.dog)
+                    """;
+                let plain = "a (b) \\(c)";
+                var place = "Alkmaar";
+                let visit = .{ .at = "in \(place)" };
+                place = "Bergen";
+                """#
+            let document = try Frame.parse(source)
+            func text(_ path: String...) throws -> Frame.Value {
+                try document.resolve(try Frame.Reference(components: path))
+            }
+            let dog = try Frame.Reference(components: ["client", "dog"])
+            try Expect.equal(document.binding(named: "title")?.value,
+                             .interpolated([.text("Plan for "), .reference(dog)]), "segments")
+            try Expect.equal(document.binding(named: "plain")?.value, .string("a (b) \\(c)"), "an escaped backslash is text")
+            try Expect.equal(try text("title"), .string("Plan for Mauro"), "resolved")
+            try Expect.equal(try text("alias"), .string("Plan for Mauro, 6 x 12.5 false home"), "nested, every scalar")
+            try Expect.equal(try text("intro"), .string("Mauro waits.\n  \"Mauro\" \\(client.dog)"), "block string")
+            try Expect.equal(try text("visit", "at"), .string("in Bergen"), "a var's last value, as references read it")
+
+            struct Visit: Decodable { let at: String }
+            try Expect.equal(try document.decode(Visit.self, binding: "visit").at, "in Bergen", "decodes as a string")
+            try Expect.throwsError("preserved references stay segments") {
+                _ = try document.decode(Visit.self, binding: "visit", using: .init(references: .preserve))
+            }
+            let rendered = try Frame.parse(document.source)
+            try Expect.equal(rendered.bindings.map(\.name), document.bindings.map(\.name), "rendered names")
+            for name in ["title", "nested", "intro", "plain"] {
+                try Expect.equal(rendered.binding(named: name)?.value, document.binding(named: name)?.value,
+                                 "\(name) renders as it was written")
+            }
+        }
+
+        Test("interpolation takes only a path to something with text") {
+            for source in [
+                #"let a = "\(";"#, #"let a = "\()";"#, #"let a = "\(b.)";"#, #"let a = "\(b c)";"#,
+                #"let a = "\(b + 1)";"#, #"let a = "\(true)";"#,
+            ] {
+                try Expect.throwsError(source) { _ = try Frame.parse(source) }
+            }
+            let document = try Frame.parse(#"""
+                let list = [1];
+                let object = .{ .none = null };
+                let self = "\(self)";
+                let first = "\(second)";
+                let second = first;
+                let of_list = "\(list)";
+                let of_object = "\(object)";
+                let of_null = "\(object.none)";
+                let of_nothing = "\(nothing)";
+                """#)
+            func failure(_ name: String) -> Frame.ResolutionFailure? {
+                do {
+                    _ = try document.resolve(try Frame.Reference(components: [name]))
+                    return nil
+                } catch { return error as? Frame.ResolutionFailure }
+            }
+            try Expect.equal(failure("self"), .cycle(try .init(components: ["self"])), "names itself")
+            try Expect.equal(failure("first"), .cycle(try .init(components: ["first"])), "through a reference")
+            try Expect.equal(failure("of_list"), .not_text(try .init(components: ["list"])), "array")
+            try Expect.equal(failure("of_object"), .not_text(try .init(components: ["object"])), "object")
+            try Expect.equal(failure("of_null"), .not_text(try .init(components: ["object", "none"])), "null")
+            try Expect.equal(failure("of_nothing"), .missing(try .init(components: ["nothing"])), "undeclared")
+        }
+
+        Test("interpolation is checked against types, with other files in scope") {
+            struct Page: Decodable { let title: String }
+            let schema = Frame.Schema.object([.init("title", .string, required: true)])
+            let environment = Frame.Environment([.init("site", types: [
+                .decodable(Page.self, named: "Page"), .described(schema, named: "Described"),
+            ])])
+            let client = try Frame.parse("let client = .{ .dog = \"Mauro\" };")
+            for type in ["Page", "Described"] {
+                let page = try Frame.parse("import site; let page: \(type) = .{ .title = \"\\(client.dog)\" };")
+                try Expect.throwsError("\(type): client is not declared here") { try Frame.check(page, in: environment) }
+                try Frame.check(page, in: environment, context: client.bindings)
+                try Expect.equal(try page.including(client.bindings).decode(Page.self, binding: "page").title,
+                                 "Mauro", "\(type): decoded in scope")
+            }
+        }
+
         Test("syntax failures") {
             let invalid = [
                 "let name = \"missing-semicolon\"",
@@ -458,6 +547,18 @@ enum FrameTestSuite {
 
         Test("native parser and generated Tree-sitter recognize identical Frame syntax") {
             try FrameParity.run()
+        }
+
+        Test("an invariant is written and read like its raw value") {
+            let prices = Prices(amount: Amount(Decimal(125) / 100), name: Label("fixed"))
+            let value = try FrameEncoder().encode(prices)
+            guard case .object(let fields) = value else {
+                throw Frame.SyntaxFailure(.init("Expected an object"))
+            }
+            try Expect.equal(fields.map(\.value), [.decimal(Decimal(125) / 100), .string("fixed")], "raw values")
+
+            let document = try Frame.parse("let prices = .{ .amount = 1.25, .name = \"fixed\" };")
+            try Expect.equal(try FrameCoding().decode(Prices.self, binding: "prices", in: document), prices, "read back")
         }
     }
 }
@@ -553,6 +654,7 @@ private enum FrameParity {
             ("let package = packages.agentic.runtime;", true),
             ("let text = \"\"\"\n    a \"b\" \"\"c\"\"\n    \"\"\";", true),
             ("let text = \"\"\"inline\"\"\"; let next = \"x\";", true),
+            ("let title = \"for \\(client.dog)\";", true),
             ("let a = \"\"\"x\"\"\"; let b = \"\"\"y\"\"\";", true),
             ("let text = \"\"\"\n    unterminated\n;", false),
             ("let name = \"missing semicolon\"", false),
@@ -592,18 +694,6 @@ private enum FrameParity {
         process.waitUntilExit()
         return (process.terminationStatus,
                 String(decoding: pipe.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self))
-
-        Test("an invariant is written and read like its raw value") {
-            let prices = Prices(amount: Amount(Decimal(125) / 100), name: Label("fixed"))
-            let value = try FrameEncoder().encode(prices)
-            guard case .object(let fields) = value else {
-                throw Frame.SyntaxFailure(.init("Expected an object"))
-            }
-            try Expect.equal(fields.map(\.value), [.decimal(Decimal(125) / 100), .string("fixed")], "raw values")
-
-            let document = try Frame.parse("let prices = .{ .amount = 1.25, .name = \"fixed\" };")
-            try Expect.equal(try FrameCoding().decode(Prices.self, binding: "prices", in: document), prices, "read back")
-        }
     }
 }
 

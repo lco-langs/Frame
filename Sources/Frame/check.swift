@@ -114,6 +114,8 @@ private struct FrameSchemaChecker {
             do { value = try document.resolve(reference) } catch {
                 return fail("'\(path)': \(reference.description) does not resolve (\(error))")
             }
+        } else if case .interpolated = value {
+            do { value = try document.resolve(value) } catch { return fail("'\(path)': \(error)") }
         }
         switch (schema.shape, value) {
         case (.any, _),
@@ -167,7 +169,7 @@ private struct FrameSchemaChecker {
 
     static func describe(_ value: Frame.Value) -> String {
         switch value {
-        case .string: "a string"
+        case .string, .interpolated: "a string"
         case .integer: "an integer"
         case .decimal: "a decimal"
         case .boolean: "a boolean"

@@ -9,6 +9,7 @@ public enum Frame {
     ///     let limit: Size = .gigabytes(2.5);
     ///     var settings: AgenticSettings = .{ .paths = .{ .ask = [scope] } };
     ///     settings.paths.deny = [];
+    ///     let title = "Notes in \(scope.path)";
     ///
     /// Bindings, imports and assignments around the shared value syntax (`ValueSyntax`).
     public static func language() throws -> Grammar.Language {

@@ -66,6 +66,7 @@ extension Frame.ResolutionFailure:
         case .missing: return "missing"
         case .ambiguous: return "ambiguous"
         case .not_object: return "not_object"
+        case .not_text: return "not_text"
         case .cycle: return "cycle"
         }
     }
@@ -89,6 +90,7 @@ extension Frame.ResolutionFailure:
         case .missing(let reference),
              .ambiguous(let reference),
              .not_object(let reference),
+             .not_text(let reference),
              .cycle(let reference):
             return [.init(key: "frame.reference", value: reference.components.joined(separator: "."))]
         }
