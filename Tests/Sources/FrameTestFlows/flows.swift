@@ -7,7 +7,7 @@ import GrammarParsing
 import GrammarTreeSitter
 import Position
 import Primitives
-import Testing
+import TestFlows
 
 enum FrameTestSuite {
     static let suite = TestSuite("frame", title: "Frame language integration") {
